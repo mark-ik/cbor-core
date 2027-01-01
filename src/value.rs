@@ -1874,15 +1874,19 @@ impl<'a> Value<'a> {
     /// strings may include a timezone offset, which is converted to
     /// UTC.
     ///
+    /// The range and precision of [`SystemTime`] depend on the platform.
+    /// For example, Windows uses 100-nanosecond intervals starting at
+    /// 1601-01-01 UTC. Use [`Value::as_str`] to retain the original
+    /// precision of a date/time string.
+    ///
     /// # Errors
     ///
     /// * [`Error::IncompatibleType`] for values that are neither
     ///   numeric nor text.
-    /// * [`Error::InvalidValue`] if a numeric value is out of range
-    ///   (including negative values).
-    /// * [`Error::InvalidFormat`] if a text string is not a valid
-    ///   RFC 3339 timestamp. Leap seconds (`:60`) are rejected because
-    ///   [`SystemTime`] cannot represent them.
+    /// * [`Error::InvalidValue`] for out-of-range numbers or date/time
+    ///   fields, leap seconds (`:60`), or overflow of the platform's
+    ///   [`SystemTime`] range.
+    /// * [`Error::InvalidFormat`] for invalid RFC 3339 syntax.
     ///
     /// ```
     /// use std::time::{Duration, UNIX_EPOCH};
@@ -1894,20 +1898,22 @@ impl<'a> Value<'a> {
     /// ```
     pub fn to_system_time(&self) -> Result<SystemTime> {
         if let Ok(s) = self.as_str() {
-            Ok(s.parse::<crate::iso3339::Timestamp>()?.try_into()?)
-        } else if let Ok(f) = self.to_f64() {
-            if f.is_finite() && (0.0..=253402300799.0).contains(&f) {
-                Ok(SystemTime::UNIX_EPOCH + Duration::from_secs_f64(f))
-            } else {
-                Err(Error::InvalidValue)
+            return s.parse::<crate::iso3339::Timestamp>()?.try_into();
+        }
+
+        let duration = if let Ok(f) = self.to_f64() {
+            if !f.is_finite() || !(0.0..=253402300799.0).contains(&f) {
+                return Err(Error::InvalidValue);
             }
+            Duration::from_secs_f64(f)
         } else {
             match self.to_u64() {
-                Ok(secs) if secs <= 253402300799 => Ok(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
-                Ok(_) | Err(Error::NegativeUnsigned) => Err(Error::InvalidValue),
-                Err(error) => Err(error),
+                Ok(secs) if secs <= 253402300799 => Duration::from_secs(secs),
+                Ok(_) | Err(Error::NegativeUnsigned) => return Err(Error::InvalidValue),
+                Err(error) => return Err(error),
             }
-        }
+        };
+        SystemTime::UNIX_EPOCH.checked_add(duration).ok_or(Error::InvalidValue)
     }
 }
 

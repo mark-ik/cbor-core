@@ -1120,6 +1120,21 @@ fn to_system_time_float() {
 }
 
 #[test]
+fn to_system_time_epoch_limit() {
+    use std::time::Duration;
+
+    let max = 253_402_300_799_u64;
+    let expected = UNIX_EPOCH
+        .checked_add(Duration::from_secs(max))
+        .ok_or(Error::InvalidValue);
+    assert_eq!(Value::epoch_time(max).to_system_time(), expected);
+    assert_eq!(Value::epoch_time(max as f64).to_system_time(), expected);
+    assert_eq!(Value::date_time("9999-12-31T23:59:59Z").to_system_time(), expected);
+    assert_eq!(Value::from(max + 1).to_system_time(), Err(Error::InvalidValue));
+    assert_eq!(Value::from(max as f64 + 1.0).to_system_time(), Err(Error::InvalidValue));
+}
+
+#[test]
 fn to_system_time_negative_int() {
     let v = Value::tag(1, -1);
     assert_eq!(v.to_system_time(), Err(Error::InvalidValue));
@@ -1200,8 +1215,14 @@ fn date_time_preserves_trailing_zeros() {
 
 #[test]
 fn date_time_preserves_full_precision() {
+    use std::time::Duration;
+
     let v = Value::date_time("2000-01-01T00:00:00.123456789Z");
     assert_eq!(v.as_str(), Ok("2000-01-01T00:00:00.123456789Z"));
+    assert_eq!(
+        v.to_system_time(),
+        Ok(UNIX_EPOCH + Duration::new(946_684_800, 123_456_789))
+    );
 }
 
 #[test]
@@ -1270,6 +1291,35 @@ fn date_time_to_system_time() {
 
     let v = Value::date_time(UNIX_EPOCH + Duration::from_secs(946_684_800));
     assert_eq!(v.to_system_time(), Ok(UNIX_EPOCH + Duration::from_secs(946_684_800)));
+}
+
+#[test]
+fn date_time_to_system_time_platform_range() {
+    use std::time::Duration;
+
+    // Windows SystemTime starts at 1601-01-01 UTC. Apply offsets before
+    // checking the range, and keep the original tag 0 text in either case.
+    let start = Duration::from_secs(11_644_473_600);
+    for (text, before_epoch) in [
+        ("0001-01-01T00:00:00Z", Duration::from_secs(62_135_596_800)),
+        ("1601-01-01T00:00:00+01:00", start + Duration::from_secs(3600)),
+        ("1600-12-31T23:59:59.9999999Z", start + Duration::from_nanos(100)),
+        ("1601-01-01T00:00:00Z", start),
+        ("1600-12-31T23:00:00-01:00", start),
+        (
+            "1900-06-15T12:30:45.123456789Z",
+            Duration::new(2_194_687_754, 876_543_211),
+        ),
+    ] {
+        let bytes = Value::date_time(text).encode();
+        let value = Value::decode(&bytes).unwrap();
+        assert_eq!(value.as_str(), Ok(text));
+        assert_eq!(
+            value.to_system_time(),
+            UNIX_EPOCH.checked_sub(before_epoch).ok_or(Error::InvalidValue),
+            "{text}"
+        );
+    }
 }
 
 #[test]

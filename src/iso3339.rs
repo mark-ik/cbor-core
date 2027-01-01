@@ -137,15 +137,17 @@ impl TryFrom<Timestamp> for SystemTime {
             + i64::from(ts.hour as u32 * 3600 + ts.minute as u32 * 60 + ts.second as u32)
             - i64::from(ts.offset * 60);
 
+        // The range of SystemTime is platform-dependent. Apply the entire
+        // offset from the Unix epoch in one step, including fractional seconds.
         let result = if total_secs >= 0 {
-            SystemTime::UNIX_EPOCH + Duration::new(total_secs as u64, ts.nano_seconds)
+            SystemTime::UNIX_EPOCH.checked_add(Duration::new(total_secs as u64, ts.nano_seconds))
         } else if ts.nano_seconds == 0 {
-            SystemTime::UNIX_EPOCH - Duration::from_secs((-total_secs) as u64)
+            SystemTime::UNIX_EPOCH.checked_sub(Duration::from_secs((-total_secs) as u64))
         } else {
-            SystemTime::UNIX_EPOCH - Duration::new((-total_secs - 1) as u64, 1_000_000_000 - ts.nano_seconds)
+            SystemTime::UNIX_EPOCH.checked_sub(Duration::new((-total_secs - 1) as u64, 1_000_000_000 - ts.nano_seconds))
         };
 
-        Ok(result)
+        result.ok_or(Error::InvalidValue)
     }
 }
 
@@ -342,6 +344,22 @@ mod tests {
         s.parse::<Timestamp>().and_then(SystemTime::try_from)
     }
 
+    // Test all nine fractional digits without passing through a coarser clock.
+    fn assert_text_round_trip(text: &str) {
+        let ts: Timestamp = text.parse().unwrap();
+        assert_eq!(ts.to_string(), text);
+    }
+
+    fn assert_early_midnight(text: &str, days_before_epoch: u64) {
+        let ts: Timestamp = text.parse().unwrap();
+        assert_eq!(ts.to_string(), text);
+        let time = UNIX_EPOCH.checked_sub(Duration::from_secs(days_before_epoch * 86400));
+        assert_eq!(SystemTime::try_from(ts), time.ok_or(Error::InvalidValue));
+        if let Some(time) = time {
+            assert_eq!(Timestamp::try_new(time), Ok(ts));
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Timestamp::new / try_new / now
     // -----------------------------------------------------------------------
@@ -392,9 +410,7 @@ mod tests {
 
     #[test]
     fn try_new_year_zero() {
-        let days = -date_to_days(1, 1, 1);
-        let t = UNIX_EPOCH - Duration::from_secs((days + 365) as u64 * 86400);
-        assert!(Timestamp::try_new(t).is_ok());
+        assert_early_midnight("0000-01-01T00:00:00Z", 719_528);
     }
 
     // -----------------------------------------------------------------------
@@ -411,12 +427,7 @@ mod tests {
 
     #[test]
     fn display_with_nanoseconds() {
-        assert_eq!(
-            Timestamp::try_new(from_secs_nanos(946_684_800, 123_456_789))
-                .unwrap()
-                .to_string(),
-            "2000-01-01T00:00:00.123456789Z"
-        );
+        assert_text_round_trip("2000-01-01T00:00:00.123456789Z");
     }
 
     // -----------------------------------------------------------------------
@@ -577,22 +588,19 @@ mod tests {
     #[test]
     fn format_with_nanoseconds() {
         assert_eq!(
-            to_string(from_secs_nanos(946_684_800, 123_456_789)),
-            "2000-01-01T00:00:00.123456789Z"
+            to_string(from_secs_nanos(946_684_800, 123_456_700)),
+            "2000-01-01T00:00:00.1234567Z"
         );
     }
 
     #[test]
     fn format_with_leading_zero_nanos() {
-        assert_eq!(to_string(from_secs_nanos(0, 1)), "1970-01-01T00:00:00.000000001Z");
+        assert_text_round_trip("1970-01-01T00:00:00.000000001Z");
     }
 
     #[test]
     fn format_with_max_nanos() {
-        assert_eq!(
-            to_string(from_secs_nanos(0, 999_999_999)),
-            "1970-01-01T00:00:00.999999999Z"
-        );
+        assert_text_round_trip("1970-01-01T00:00:00.999999999Z");
     }
 
     // -----------------------------------------------------------------------
@@ -754,9 +762,6 @@ mod tests {
     fn parse_accepts_year_before_unix_epoch() {
         let t = parse("1969-12-31T23:59:59Z").unwrap();
         assert_eq!(t, UNIX_EPOCH - Duration::from_secs(1));
-
-        let t = parse("0001-01-01T00:00:00Z").unwrap();
-        assert_eq!(to_string(t), "0001-01-01T00:00:00Z");
     }
 
     #[test]
@@ -766,9 +771,11 @@ mod tests {
 
     #[test]
     fn parse_accepts_year_9999_max() {
-        let t = parse("9999-12-31T23:59:59.999999999Z").unwrap();
-        let secs = date_to_days(9999, 12, 31) * 86400 + 86399;
-        assert_eq!(t, from_secs_nanos(secs as u64, 999_999_999));
+        let duration = Duration::new(253_402_300_799, 999_999_999);
+        assert_eq!(
+            parse("9999-12-31T23:59:59.999999999Z"),
+            UNIX_EPOCH.checked_add(duration).ok_or(Error::InvalidValue)
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -792,7 +799,8 @@ mod tests {
 
     #[test]
     fn round_trip_pre_epoch() {
-        let s = "1900-06-15T12:30:45.123456789Z";
+        assert_text_round_trip("1900-06-15T12:30:45.123456789Z");
+        let s = "1900-06-15T12:30:45.1234567Z";
         let t = parse(s).unwrap();
         assert_eq!(to_string(t), s);
     }
@@ -836,25 +844,17 @@ mod tests {
 
     #[test]
     fn format_year_0001() {
-        let days = -date_to_days(1, 1, 1);
-        let t = UNIX_EPOCH - Duration::from_secs(days as u64 * 86400);
-        assert_eq!(to_string(t), "0001-01-01T00:00:00Z");
+        assert_early_midnight("0001-01-01T00:00:00Z", 719_162);
     }
 
     #[test]
     fn format_year_9999_last_nanosecond() {
-        let secs = date_to_days(9999, 12, 31) * 86400 + 86399;
-        assert_eq!(
-            to_string(from_secs_nanos(secs as u64, 999_999_999)),
-            "9999-12-31T23:59:59.999999999Z"
-        );
+        assert_text_round_trip("9999-12-31T23:59:59.999999999Z");
     }
 
     #[test]
     fn format_year_0000() {
-        let days = -date_to_days(1, 1, 1);
-        let t = UNIX_EPOCH - Duration::from_secs((days + 1) as u64 * 86400);
-        assert_eq!(to_string(t), "0000-12-31T00:00:00Z");
+        assert_early_midnight("0000-12-31T00:00:00Z", 719_163);
     }
 
     #[test]

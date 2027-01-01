@@ -11,6 +11,10 @@
 - `cbor2diag` example accepts multiple hex arguments, concatenated into one input before decoding.
 - The serde `deserialize_any` path no longer maps arbitrary CBOR simple values to a `u8`. Null and booleans are handled as before; any other simple value now reports an incompatible value instead of being silently turned into a number.
 
+### Fixed
+
+- `Value::to_system_time` now returns `Error::InvalidValue` instead of panicking when a timestamp overflows the platform's `SystemTime` range, for example a date in year 0001 on Windows.
+
 ## 0.10.1 - 2026-06-01
 
 ### Fixed
